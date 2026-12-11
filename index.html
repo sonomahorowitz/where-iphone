@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Where? iPhone">
+<meta name="theme-color" content="#14181c">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>Where? iPhone recorder</title>
+<!--
+  Where? iPhone recorder (Dec 2026). A free web app: no App Store, no Apple developer account.
+  Records a drive on the iPhone's own network (Verizon): GPS every second, a tiny delay check every
+  2 s, and a short speed test every half mile. iOS gives no app (web or native) the signal strength or
+  tower, so this measures what matters for calls: does it connect, and how much delay.
+  Everything stays on the iPhone until you share a drive file. The only server contacted is
+  Cloudflare's public speed test (speed.cloudflare.com), which also says which network answered.
+  The drive file (signal_map_iphone_N_….csv) loads into Where? Desktop; put it in Google Drive's
+  "Signal Mapper" folder and Desktop picks it up by itself.
+-->
+<style>
+  :root { --bg:#14181c; --panel:#1f252b; --line:#2e363e; --text:#eef2f5; --muted:#9aa7b2;
+          --good:#2e7d32; --ok:#fdd835; --poor:#fb8c00; --none:#e53935; --blue:#1e88e5; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px -apple-system, system-ui, sans-serif; }
+  body { padding: calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 14px); }
+  h1 { font-size: 22px; margin: 4px 0 2px; } .sub { color: var(--muted); font-size: 13px; }
+  .big { width: 100%; border: 0; border-radius: 16px; padding: 20px; font-size: 22px; font-weight: 700; color: #fff; margin: 14px 0 10px; }
+  .start { background: var(--good); } .stop { background: var(--none); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+  .card .k { color: var(--muted); font-size: 12px; } .card .v { font-size: 22px; font-weight: 700; margin-top: 2px; }
+  .card .s { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .wide { grid-column: 1 / 3; }
+  .warn { background: #4a2a00; border-color: #8a5200; }
+  .bad { background: #4a1414; border-color: #8a2a2a; }
+  canvas { width: 100%; height: 110px; display: block; }
+  h2 { font-size: 16px; margin: 18px 0 6px; }
+  .drive { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .drive .t { flex: 1; font-size: 14px; } .drive .t small { color: var(--muted); }
+  button.sm { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 14px; }
+  button.sm.primary { background: var(--blue); border-color: var(--blue); }
+  details { margin-top: 14px; color: var(--muted); font-size: 14px; } details p { margin: 6px 0; }
+  label.opt { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; color: var(--text); }
+  select { font-size: 15px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 5px; margin-right: 4px; }
+</style>
+</head>
+<body>
+<h1>Where? <span style="color:#d50000">iPhone</span></h1>
+<div class="sub" id="sub">Records Verizon on this iPhone for Where? Desktop</div>
+
+<button class="big start" id="go">Start drive</button>
+
+<div class="grid">
+  <div class="card wide" id="netCard"><div class="k">Network</div><div class="v" id="net">–</div><div class="s" id="netS">Checks start when you tap Start</div></div>
+  <div class="card"><div class="k">Delay (one-way)</div><div class="v" id="rtt">–</div><div class="s" id="rttS">&nbsp;</div></div>
+  <div class="card"><div class="k">Connected</div><div class="v" id="up">–</div><div class="s" id="upS">&nbsp;</div></div>
+  <div class="card"><div class="k">GPS</div><div class="v" id="gps">–</div><div class="s" id="gpsS">&nbsp;</div></div>
+  <div class="card"><div class="k">Speed test</div><div class="v" id="spd">–</div><div class="s" id="spdS">every ½ mile</div></div>
+  <div class="card wide"><div class="k">Last 2 minutes (bar = delay, red = no answer)</div><canvas id="cv" width="600" height="110"></canvas></div>
+  <div class="card wide" id="keepCard"><div class="k">Keep this screen open</div><div class="s" id="keep">iPhone stops web pages when the screen locks or you switch apps. While recording, the screen stays on; keep Where? in front (Google Maps on CarPlay is fine).</div></div>
+</div>
+
+<h2>Drives on this iPhone</h2>
+<div id="drives"><div class="sub">None yet.</div></div>
+
+<details>
+  <summary>Settings and how it works</summary>
+  <label class="opt">Speed test every <select id="every"><option value="805">½ mile</option><option value="1609">1 mile</option><option value="3219">2 miles</option><option value="0">never</option></select></label>
+  <label class="opt">Data cap per drive <select id="cap"><option value="150">150 MB</option><option value="300" selected>300 MB</option><option value="600">600 MB</option></select></label>
+  <p><b>Turn Wi-Fi off</b> on this iPhone while recording (or it may use the truck's Starlink Wi-Fi). The Network box says which network actually answered each check; checks over Wi-Fi are kept apart and not counted as Verizon.</p>
+  <p><b>What's recorded:</b> GPS every second, a tiny check to Cloudflare every 2 s (about 3 MB an hour), and a 5 MB down / 1 MB up speed test every half mile, stopping at the data cap. Delay = half the round trip, judged like the Android app: under 150 ms good for calls, up to 300 ms OK.</p>
+  <p><b>What iPhone can't give:</b> signal bars, dBm, tower IDs, or other carriers. Apple doesn't let any app read them. The Galaxy keeps doing that part.</p>
+  <p><b>Getting drives to the computer:</b> tap <b>Share</b> on a drive, choose <b>Drive</b> (Google Drive app) and save into <b>Signal Mapper</b>. Where? Desktop loads it by itself. Or Save to Files and drop it on Desktop.</p>
+  <p><b>Privacy:</b> drives stay on this iPhone until you share one. Nothing personal is sent anywhere.</p>
+  <p id="ver" class="sub"></p>
+</details>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const PING_URL = "https://speed.cloudflare.com/__down?bytes=0";
+const DOWN_URL = "https://speed.cloudflare.com/__down?bytes=";
+const UP_URL = "https://speed.cloudflare.com/__up";
+// Which network answered: Cloudflare echoes the address it saw (cf-meta-ip). Only the network name is
+// kept, never the address. Ranges: Verizon Wireless (AS6167 / AS22394) and Starlink (AS14593).
+const V6 = { VZW: ["2600:100", "2001:4888:"], STARLINK: ["2605:59c8:", "2a0d:3344:"] };
+const V4 = { VZW: ["174.192.0.0/10", "97.128.0.0/9", "75.192.0.0/10", "70.192.0.0/11", "66.174.0.0/16"],
+             STARLINK: ["98.97.0.0/16", "129.222.0.0/16", "143.105.0.0/16", "206.214.224.0/19", "145.224.64.0/18"] };
+function ip4(s) { return s.split(".").reduce((a, b) => a * 256 + +b, 0); }
+function inCidr(ip, c) { const [base, bits] = c.split("/"); const m = 2 ** (32 - +bits); return Math.floor(ip4(ip) / m) === Math.floor(ip4(base) / m); }
+function classify(ip) {
+  if (!ip) return null;
+  ip = ip.toLowerCase();
+  for (const k in V6) if (V6[k].some(p => ip.startsWith(p))) return k;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) for (const k in V4) if (V4[k].some(c => inCidr(ip, c))) return k;
+  return "OTHER";
+}
+const PING_EVERY = 2000, PING_TIMEOUT = 2500;
+const VERSION = "2026-12-11";
+$("ver").textContent = "Version " + VERSION;
+
+// ---------------- storage (IndexedDB; drives stay on the iPhone) ----------------
+let dbp = null;
+function db() {
+  return dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open("where-iphone", 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("drives", { keyPath: "run" }); d.createObjectStore("rows", { autoIncrement: true }).createIndex("run", "run"); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+}
+async function tx(store, mode, fn) {
+  const d = await db();
+  return new Promise((res, rej) => { const t = d.transaction(store, mode); const out = fn(t.objectStore(store)); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = () => rej(t.error); });
+}
+const saveDrive = d => tx("drives", "readwrite", s => s.put(d));
+const allDrives = () => tx("drives", "readonly", s => s.getAll());
+let pending = [];
+async function flush() {
+  if (!pending.length) return;
+  const batch = pending; pending = [];
+  await tx("rows", "readwrite", s => { for (const r of batch) s.add(r); });
+}
+function rowsOf(run) {
+  return db().then(d => new Promise((res, rej) => {
+    const q = d.transaction("rows").objectStore("rows").index("run").getAll(IDBKeyRange.only(run));
+    q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+  }));
+}
+async function deleteDrive(run) {
+  const d = await db();
+  await new Promise((res, rej) => {
+    const t = d.transaction(["rows", "drives"], "readwrite");
+    const idx = t.objectStore("rows").index("run").openKeyCursor(IDBKeyRange.only(run));
+    idx.onsuccess = () => { const c = idx.result; if (c) { t.objectStore("rows").delete(c.primaryKey); c.continue(); } };
+    t.objectStore("drives").delete(run);
+    t.oncomplete = res; t.onerror = () => rej(t.error);
+  });
+}
+
+// ---------------- state ----------------
+let rec = null;       // the drive being recorded
+let fix = null;       // last GPS fix
+let watchId = null, pingTimer = null, flushTimer = null, wake = null;
+let lastNet = "OTHER", seenNet = false;
+const recent = [];    // last 2 min of checks for the bar chart
+
+function noteNet(resp) { const n = classify(resp.headers.get("cf-meta-ip")); if (n) { lastNet = n; seenNet = true; } }
+const NET_LABEL = { VZW: "Verizon", STARLINK: "Starlink Wi-Fi", OTHER: "Other network" };
+
+function row(type, extra) {
+  if (!rec) return;
+  const r = { run: rec.run, time: Date.now(), latitude: fix ? fix.lat : null, longitude: fix ? fix.lon : null,
+    accuracy_m: fix ? Math.round(fix.acc) : null, speed_mph: fix && fix.spd != null ? +(fix.spd * 2.237).toFixed(1) : null,
+    network: lastNet, type, ...extra };
+  pending.push(r);
+  return r;
+}
+
+// ---------------- GPS ----------------
+function startGps() {
+  watchId = navigator.geolocation.watchPosition(p => {
+    const c = p.coords, prev = fix;
+    fix = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, spd: c.speed, t: p.timestamp };
+    if (rec && prev && c.accuracy < 50) {
+      const dm = dist(prev.lat, prev.lon, fix.lat, fix.lon);
+      if (dm < 500) { rec.meters += dm; rec.sinceTest += dm; }
+    }
+    $("gps").textContent = "±" + Math.round(c.accuracy) + " m";
+    $("gpsS").textContent = (c.speed != null && c.speed >= 0 ? Math.round(c.speed * 2.237) + " mph · " : "") + (rec ? (rec.meters / 1609.34).toFixed(1) + " mi this drive" : "");
+    maybeSpeedTest();
+  }, e => {
+    $("gps").textContent = "No GPS"; $("gpsS").textContent = e.code === 1 ? "Allow location for this page in Settings › Safari (or the Home Screen app)" : e.message;
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+}
+function dist(a, b, c, d) {
+  const R = 6371000, r = Math.PI / 180, x = (d - b) * r * Math.cos((a + c) / 2 * r), y = (c - a) * r;
+  return Math.sqrt(x * x + y * y) * R;
+}
+
+// ---------------- delay checks ----------------
+async function ping() {
+  if (!rec) return;
+  const during = busyTest;                    // a speed test is using the connection: marked, like the Android app
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), PING_TIMEOUT);
+  const t0 = performance.now();
+  let rtt = null, err = "";
+  try {
+    const resp = await fetch(PING_URL + "&r=" + Math.random().toString(36).slice(2), { cache: "no-store", signal: ctl.signal, mode: "cors" });
+    await resp.arrayBuffer();
+    rtt = performance.now() - t0;
+    noteNet(resp);
+  } catch (e) { err = ctl.signal.aborted ? "timeout" : (navigator.onLine ? "failed" : "offline"); }
+  clearTimeout(timer);
+  if (!rec) return;
+  row(during ? "ping_during_test" : "ping", { latency_ms: rtt == null ? "" : Math.round(rtt), error: err });
+  rec.checks++; if (rtt == null) rec.drops++;
+  recent.push({ t: Date.now(), rtt, net: lastNet });
+  while (recent.length && recent[0].t < Date.now() - 120000) recent.shift();
+  show(rtt, err);
+}
+function grade(oneWay) { return oneWay == null ? "none" : oneWay < 150 ? "good" : oneWay <= 300 ? "ok" : "poor"; }
+const GCOL = { good: "#2e7d32", ok: "#fdd835", poor: "#fb8c00", none: "#e53935" };
+function show(rtt, err) {
+  const ow = rtt == null ? null : Math.round(rtt / 2);
+  $("rtt").textContent = ow == null ? "No answer" : ow + " ms";
+  $("rtt").style.color = GCOL[grade(ow)];
+  $("rttS").textContent = ow == null ? err : { good: "good for calls", ok: "calls OK", poor: "calls choppy" }[grade(ow)];
+  const n = recent.length, ok = recent.filter(x => x.rtt != null).length;
+  $("up").textContent = n ? Math.round(100 * ok / n) + "%" : "–";
+  $("upS").textContent = rec ? `${rec.checks} checks · ${rec.drops} no answer` : "";
+  $("net").textContent = seenNet ? NET_LABEL[lastNet] : "–";
+  $("netS").textContent = !seenNet ? "Waiting for the first answer…" : lastNet === "VZW" ? "Measuring Verizon ✓" : lastNet === "STARLINK" ? "On the truck's Wi-Fi: turn Wi-Fi off to measure Verizon" : "Not Verizon (home Wi-Fi?): turn Wi-Fi off. These checks aren't counted.";
+  $("netCard").className = "card wide" + (lastNet === "VZW" || !seenNet ? "" : " warn");
+  draw();
+}
+function draw() {
+  const c = $("cv"), g = c.getContext("2d"), w = c.width, h = c.height, now = Date.now();
+  g.clearRect(0, 0, w, h);
+  g.strokeStyle = "#2e363e"; g.beginPath(); for (const ms of [150, 300]) { const y = h - (ms / 400) * h; g.moveTo(0, y); g.lineTo(w, y); } g.stroke();
+  for (const p of recent) {
+    const x = w - ((now - p.t) / 120000) * w;
+    if (p.rtt == null) { g.fillStyle = GCOL.none; g.fillRect(x - 2, h - 10, 4, 10); continue; }
+    const ow = p.rtt / 2, bh = Math.min(h, (ow / 400) * h);
+    g.fillStyle = p.net === "VZW" ? GCOL[grade(ow)] : "#607d8b"; g.fillRect(x - 2, h - bh, 4, bh);
+  }
+}
+
+// ---------------- speed tests ----------------
+let busyTest = false;
+async function maybeSpeedTest() {
+  const every = +$("every").value;
+  if (!rec || busyTest || !every || rec.sinceTest < every) return;
+  if (rec.mb >= +$("cap").value) { $("spdS").textContent = "data cap reached"; return; }
+  const d = rec;
+  d.sinceTest = 0; busyTest = true; d.spot++;
+  $("spd").textContent = "testing…";
+  let down = null, up = null, err = "", lat = null;
+  try {
+    const t0 = performance.now();
+    const r0 = await timed(PING_URL + "&r=" + Math.random(), {}, 3000); lat = performance.now() - t0;
+    const t1 = performance.now();
+    const r1 = await timed(DOWN_URL + 5e6 + "&r=" + Math.random(), {}, 20000);
+    down = (r1.bytes * 8) / ((performance.now() - t1) / 1000) / 1e6; d.mb += r1.bytes / 1e6;
+    noteNet(r1.resp);
+    const body = new Uint8Array(1e6), t2 = performance.now();
+    await timed(UP_URL, { method: "POST", body }, 20000);
+    up = (body.byteLength * 8) / ((performance.now() - t2) / 1000) / 1e6; d.mb += 1;
+  } catch (e) { err = e && e.message === "timeout" ? "timeout" : "failed"; d.mb += 2; }
+  busyTest = false;
+  if (rec !== d) return;                      // stopped during the test
+  row("speed_test", { download_mbps: down == null ? "" : down.toFixed(2), upload_mbps: up == null ? "" : up.toFixed(2), latency_ms: lat == null ? "" : Math.round(lat), error: err, spot: rec.spot });
+  d.tests++;
+  $("spd").textContent = down == null ? "failed" : `${down.toFixed(0)}↓ ${up == null ? "–" : up.toFixed(0)}↑`;
+  $("spdS").textContent = `Mbps · ${d.tests} tests · ${Math.round(d.mb)} MB used`;
+  saveDrive(d);
+}
+// One request, cancelled for real (no data keeps flowing) if it takes longer than ms.
+async function timed(url, opts, ms) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
+  try {
+    const resp = await fetch(url, { cache: "no-store", ...opts, signal: ctl.signal });
+    const b = await resp.arrayBuffer();
+    return { resp, bytes: b.byteLength };
+  } catch (e) { throw ctl.signal.aborted ? new Error("timeout") : e; }
+  finally { clearTimeout(t); }
+}
+
+// ---------------- screen on ----------------
+async function keepAwake() {
+  try { if ("wakeLock" in navigator && document.visibilityState === "visible") { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => { wake = null; }); } }
+  catch (e) { /* not allowed now; asked again when the page is back in front */ }
+  $("keepCard").className = "card wide" + (wake || !rec ? "" : " warn");
+}
+document.addEventListener("visibilitychange", () => {
+  if (!rec) return;
+  if (document.visibilityState === "visible") {
+    keepAwake();
+    if (rec.hiddenAt) { row("gap", { error: `page was in the background ${Math.round((Date.now() - rec.hiddenAt) / 1000)} s (not recorded)` }); rec.hiddenAt = 0; }
+  } else rec.hiddenAt = Date.now();
+});
+
+// ---------------- start / stop ----------------
+async function start() {
+  if (!navigator.geolocation) { alert("This browser has no location access."); return; }
+  const n = (+localStorage.getItem("where-iphone-n") || 0) + 1; localStorage.setItem("where-iphone-n", n);
+  rec = { run: 90000 + n, n, start: Date.now(), end: Date.now(), meters: 0, sinceTest: 0, checks: 0, drops: 0, tests: 0, spot: 0, mb: 0, hiddenAt: 0 };
+  await saveDrive(rec);
+  recent.length = 0;
+  $("go").textContent = "Stop drive"; $("go").className = "big stop";
+  $("sub").textContent = `Recording iPhone drive ${n}`;
+  startGps(); keepAwake();
+  pingTimer = setInterval(ping, PING_EVERY); ping();
+  flushTimer = setInterval(() => { flush(); if (rec) { rec.end = Date.now(); saveDrive(rec); } }, 10000);
+}
+async function stop() {
+  clearInterval(pingTimer); clearInterval(flushTimer);
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  if (wake) { try { await wake.release(); } catch (e) {} wake = null; }
+  rec.end = Date.now(); await flush(); await saveDrive(rec);
+  rec = null;
+  $("go").textContent = "Start drive"; $("go").className = "big start";
+  $("sub").textContent = "Drive saved on this iPhone. Share it below.";
+  listDrives();
+}
+$("go").onclick = () => rec ? stop() : start();
+window.addEventListener("pagehide", () => { if (rec) { flush(); saveDrive(rec); } });
+
+// ---------------- drives: list, share, delete ----------------
+const COLS = ["run", "time", "latitude", "longitude", "accuracy_m", "speed_mph", "network", "type", "latency_ms", "download_mbps", "upload_mbps", "error", "spot"];
+function csvCell(v) { if (v == null) return ""; const s = String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+async function fileOf(d) {
+  await flush();
+  const rows = (await rowsOf(d.run)).sort((a, b) => a.time - b.time);
+  const text = COLS.join(",") + "\n" + rows.map(r => COLS.map(c => csvCell(r[c])).join(",")).join("\n") + "\n";
+  const day = new Date(d.start); const p = x => String(x).padStart(2, "0");
+  const name = `signal_map_iphone_${d.n}_${day.getFullYear()}-${p(day.getMonth() + 1)}-${p(day.getDate())}.csv`;
+  return new File([text], name, { type: "text/csv" });
+}
+async function share(d) {
+  const f = await fileOf(d);
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { await navigator.share({ files: [f], title: f.name }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+async function listDrives() {
+  const ds = (await allDrives()).sort((a, b) => b.start - a.start);
+  const box = $("drives"); box.innerHTML = ds.length ? "" : '<div class="sub">None yet.</div>';
+  for (const d of ds) {
+    const el = document.createElement("div"); el.className = "drive";
+    const mins = Math.round((d.end - d.start) / 60000), pct = d.checks ? Math.round(100 * (d.checks - d.drops) / d.checks) : null;
+    el.innerHTML = `<div class="t"><b>Drive ${d.n}</b> · ${new Date(d.start).toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${new Date(d.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}<br>` +
+      `<small>${mins} min · ${(d.meters / 1609.34).toFixed(1)} mi · ${pct == null ? "–" : pct + "% connected"} · ${d.tests} tests${d.shared ? " · shared" : ""}</small></div>`;
+    const sh = document.createElement("button"); sh.className = "sm primary"; sh.textContent = "Share";
+    sh.onclick = async () => { await share(d); d.shared = true; await saveDrive(d); listDrives(); };
+    const del = document.createElement("button"); del.className = "sm"; del.textContent = "Delete";
+    del.onclick = async () => { if (rec && rec.run === d.run) return; if (confirm(`Delete drive ${d.n} from this iPhone? This can't be undone.` + (d.shared ? "" : " It hasn't been shared yet."))) { await deleteDrive(d.run); listDrives(); } };
+    el.append(sh, del); box.appendChild(el);
+  }
+}
+for (const id of ["every", "cap"]) { const v = localStorage.getItem("where-iphone-" + id); if (v) $(id).value = v; $(id).onchange = e => localStorage.setItem("where-iphone-" + id, e.target.value); }
+listDrives();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+</script>
+</body>
+</html>
