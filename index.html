@@ -101,7 +101,7 @@ function classify(ip) {
   return "OTHER";
 }
 const PING_EVERY = 2000, PING_TIMEOUT = 2500;
-const VERSION = "2026-12-11";
+const VERSION = "2026-12-24";
 $("ver").textContent = "Version " + VERSION;
 
 // ---------------- storage (IndexedDB; drives stay on the iPhone) ----------------
@@ -110,12 +110,13 @@ function db() {
   return dbp || (dbp = new Promise((res, rej) => {
     const r = indexedDB.open("where-iphone", 1);
     r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("drives", { keyPath: "run" }); d.createObjectStore("rows", { autoIncrement: true }).createIndex("run", "run"); };
-    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    r.onsuccess = () => { r.result.onclose = () => { dbp = null; }; res(r.result); }; r.onerror = () => { dbp = null; rej(r.error); };
   }));
 }
 async function tx(store, mode, fn) {
   const d = await db();
-  return new Promise((res, rej) => { const t = d.transaction(store, mode); const out = fn(t.objectStore(store)); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = () => rej(t.error); });
+  return new Promise((res, rej) => { let t; try { t = d.transaction(store, mode); } catch (e) { dbp = null; throw e; }   // iOS dropped the connection: open it again next time
+    const out = fn(t.objectStore(store)); t.oncomplete = () => res(out && out.result !== undefined ? out.result : out); t.onerror = t.onabort = () => rej(t.error || new Error("not saved")); });   // a full iPhone aborts
 }
 const saveDrive = d => tx("drives", "readwrite", s => s.put(d));
 const allDrives = () => tx("drives", "readonly", s => s.getAll());
@@ -123,7 +124,8 @@ let pending = [];
 async function flush() {
   if (!pending.length) return;
   const batch = pending; pending = [];
-  await tx("rows", "readwrite", s => { for (const r of batch) s.add(r); });
+  try { await tx("rows", "readwrite", s => { for (const r of batch) s.add(r); }); }
+  catch (e) { pending = batch.concat(pending); console.warn("Couldn't save yet, will try again", e); }
 }
 function rowsOf(run) {
   return db().then(d => new Promise((res, rej) => {
@@ -203,7 +205,7 @@ async function ping() {
   while (recent.length && recent[0].t < Date.now() - 120000) recent.shift();
   show(rtt, err);
 }
-function grade(oneWay) { return oneWay == null ? "none" : oneWay < 150 ? "good" : oneWay <= 300 ? "ok" : "poor"; }
+function grade(oneWay) { return oneWay == null ? "none" : oneWay <= 150 ? "good" : oneWay <= 300 ? "ok" : "poor"; }
 const GCOL = { good: "#2e7d32", ok: "#fdd835", poor: "#fb8c00", none: "#e53935" };
 function show(rtt, err) {
   const ow = rtt == null ? null : Math.round(rtt / 2);
@@ -290,7 +292,7 @@ async function start() {
   const n = (+localStorage.getItem("where-iphone-n") || 0) + 1; localStorage.setItem("where-iphone-n", n);
   rec = { run: 90000 + n, n, start: Date.now(), end: Date.now(), meters: 0, sinceTest: 0, checks: 0, drops: 0, tests: 0, spot: 0, mb: 0, hiddenAt: 0 };
   await saveDrive(rec);
-  recent.length = 0;
+  recent.length = 0; fix = null;   // never stamp a new drive with the last one's place
   $("go").textContent = "Stop drive"; $("go").className = "big stop";
   $("sub").textContent = `Recording iPhone drive ${n}`;
   startGps(); keepAwake();
