@@ -72,7 +72,7 @@
   <summary>Settings and how it works</summary>
   <label class="opt">Speed test every <select id="every"><option value="805">½ mile</option><option value="1609">1 mile</option><option value="3219">2 miles</option><option value="0">never</option></select></label>
   <label class="opt">Data cap per drive <select id="cap"><option value="150">150 MB</option><option value="300" selected>300 MB</option><option value="600">600 MB</option></select></label>
-  <p><b>Turn Wi-Fi off</b> on this iPhone while recording (or it may use the truck's Starlink Wi-Fi). The Network box says which network actually answered each check; checks over Wi-Fi are kept apart and not counted as Verizon.</p>
+  <p><b>Turn Wi-Fi off in Settings</b> on this iPhone while recording (or it may use the truck's Starlink Wi-Fi). The Network box says which network actually answered each check; checks over Wi-Fi are kept apart and not counted as Verizon.</p>
   <p><b>What's recorded:</b> GPS every second, a tiny check to Cloudflare every 2 s (about 3 MB an hour), and a 5 MB down / 1 MB up speed test every half mile, stopping at the data cap. Delay = half the round trip, judged like the Android app: under 150 ms good for calls, up to 300 ms OK.</p>
   <p><b>What iPhone can't give:</b> signal bars, dBm, tower IDs, or other carriers. Apple doesn't let any app read them. The Galaxy keeps doing that part.</p>
   <p><b>Getting drives to the computer:</b> tap <b>Share</b> on a drive, choose <b>Drive</b> (Google Drive app) and save into <b>Signal Mapper</b>. Where? Desktop loads it by itself. Or Save to Files and drop it on Desktop.</p>
@@ -88,8 +88,8 @@ const DOWN_URL = "https://speed.cloudflare.com/__down?bytes=";
 const UP_URL = "https://speed.cloudflare.com/__up";
 // Which network answered: Cloudflare echoes the address it saw (cf-meta-ip). Only the network name is
 // kept, never the address. Ranges: Verizon Wireless (AS6167 / AS22394) and Starlink (AS14593).
-const V6 = { VZW: ["2600:100", "2001:4888:"], STARLINK: ["2605:59c8:", "2a0d:3344:"] };
-const V4 = { VZW: ["174.192.0.0/10", "97.128.0.0/9", "75.192.0.0/10", "70.192.0.0/11", "66.174.0.0/16"],
+const V6 = { VZW: ["2600:100", "2600:1010:", "2600:1011:", "2600:1012:", "2600:1013:", "2600:1014:", "2600:1015:", "2600:1016:", "2600:1017:", "2001:4888:"], STARLINK: ["2605:59c", "2a0d:334"] };   // announced ranges, looked up Dec 30, 2026
+const V4 = { VZW: ["174.192.0.0/10", "97.128.0.0/9", "75.192.0.0/10", "70.192.0.0/11", "66.174.0.0/16", "97.0.0.0/10", "72.96.0.0/11", "63.40.0.0/13", "166.248.0.0/13", "174.40.0.0/14", "174.38.0.0/15"],
              STARLINK: ["98.97.0.0/16", "129.222.0.0/16", "143.105.0.0/16", "206.214.224.0/19", "145.224.64.0/18"] };
 function ip4(s) { return s.split(".").reduce((a, b) => a * 256 + +b, 0); }
 function inCidr(ip, c) { const [base, bits] = c.split("/"); const m = 2 ** (32 - +bits); return Math.floor(ip4(ip) / m) === Math.floor(ip4(base) / m); }
@@ -101,7 +101,8 @@ function classify(ip) {
   return "OTHER";
 }
 const PING_EVERY = 2000, PING_TIMEOUT = 2500;
-const VERSION = "2026-12-24";
+const GPS_RETRY = 10000, GPS_OLD = 15000;   // iPhone can stop sending positions without saying so: ask again, and never stamp a check with an old place
+const VERSION = "2026-12-30";
 $("ver").textContent = "Version " + VERSION;
 
 // ---------------- storage (IndexedDB; drives stay on the iPhone) ----------------
@@ -154,20 +155,30 @@ const recent = [];    // last 2 min of checks for the bar chart
 function noteNet(resp) { const n = classify(resp.headers.get("cf-meta-ip")); if (n) { lastNet = n; seenNet = true; } }
 const NET_LABEL = { VZW: "Verizon", STARLINK: "Starlink Wi-Fi", OTHER: "Other network" };
 
+function place() { return fix && Date.now() - fix.t < GPS_OLD ? fix : null; }
 function row(type, extra) {
   if (!rec) return;
-  const r = { run: rec.run, time: Date.now(), latitude: fix ? fix.lat : null, longitude: fix ? fix.lon : null,
-    accuracy_m: fix ? Math.round(fix.acc) : null, speed_mph: fix && fix.spd != null ? +(fix.spd * 2.237).toFixed(1) : null,
+  const f = place();
+  const r = { run: rec.run, time: Date.now(), latitude: f ? f.lat : null, longitude: f ? f.lon : null,
+    accuracy_m: f ? Math.round(f.acc) : null, speed_mph: f && f.spd != null ? +(f.spd * 2.237).toFixed(1) : null,
     network: lastNet, type, ...extra };
   pending.push(r);
   return r;
 }
 
 // ---------------- GPS ----------------
+let gpsAsked = 0;
+function checkGps() {
+  if (!rec || Date.now() - Math.max(fix ? fix.t : 0, gpsAsked) < GPS_RETRY) return;
+  if (watchId != null) navigator.geolocation.clearWatch(watchId);
+  startGps();
+  if (!place()) { $("gps").textContent = "Lost"; $("gpsS").textContent = "Position stopped updating; asking again"; }
+}
 function startGps() {
+  gpsAsked = Date.now();
   watchId = navigator.geolocation.watchPosition(p => {
     const c = p.coords, prev = fix;
-    fix = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, spd: c.speed, t: p.timestamp };
+    fix = { lat: c.latitude, lon: c.longitude, acc: c.accuracy, spd: c.speed, t: Date.now() };
     if (rec && prev && c.accuracy < 50) {
       const dm = dist(prev.lat, prev.lon, fix.lat, fix.lon);
       if (dm < 500) { rec.meters += dm; rec.sinceTest += dm; }
@@ -187,6 +198,7 @@ function dist(a, b, c, d) {
 // ---------------- delay checks ----------------
 async function ping() {
   if (!rec) return;
+  checkGps();
   const during = busyTest;                    // a speed test is using the connection: marked, like the Android app
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), PING_TIMEOUT);
   const t0 = performance.now();
@@ -218,6 +230,7 @@ function show(rtt, err) {
   $("net").textContent = seenNet ? NET_LABEL[lastNet] : "–";
   $("netS").textContent = !seenNet ? "Waiting for the first answer…" : lastNet === "VZW" ? "Measuring Verizon ✓" : lastNet === "STARLINK" ? "On the truck's Wi-Fi: turn Wi-Fi off to measure Verizon" : "Not Verizon (home Wi-Fi?): turn Wi-Fi off. These checks aren't counted.";
   $("netCard").className = "card wide" + (lastNet === "VZW" || !seenNet ? "" : " warn");
+  if (rec) $("sub").innerHTML = !seenNet || lastNet === "VZW" ? `Recording iPhone drive ${rec.n}` : `<b style="color:#ff8a80;font-size:20px">Not measuring Verizon. Turn Wi-Fi off in Settings.</b>`;
   draw();
 }
 function draw() {
@@ -327,10 +340,11 @@ async function fileOf(d) {
 async function share(d) {
   const f = await fileOf(d);
   if (navigator.canShare && navigator.canShare({ files: [f] })) {
-    try { await navigator.share({ files: [f], title: f.name }); return; } catch (e) { if (e.name === "AbortError") return; }
+    try { await navigator.share({ files: [f], title: f.name }); return true; } catch (e) { if (e.name === "AbortError") return false; }
   }
   const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  return true;
 }
 async function listDrives() {
   const ds = (await allDrives()).sort((a, b) => b.start - a.start);
@@ -341,7 +355,7 @@ async function listDrives() {
     el.innerHTML = `<div class="t"><b>Drive ${d.n}</b> · ${new Date(d.start).toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${new Date(d.start).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}<br>` +
       `<small>${mins} min · ${(d.meters / 1609.34).toFixed(1)} mi · ${pct == null ? "–" : pct + "% connected"} · ${d.tests} tests${d.shared ? " · shared" : ""}</small></div>`;
     const sh = document.createElement("button"); sh.className = "sm primary"; sh.textContent = "Share";
-    sh.onclick = async () => { await share(d); d.shared = true; await saveDrive(d); listDrives(); };
+    sh.onclick = async () => { if (await share(d)) { d.shared = true; await saveDrive(d); listDrives(); } };
     const del = document.createElement("button"); del.className = "sm"; del.textContent = "Delete";
     del.onclick = async () => { if (rec && rec.run === d.run) return; if (confirm(`Delete drive ${d.n} from this iPhone? This can't be undone.` + (d.shared ? "" : " It hasn't been shared yet."))) { await deleteDrive(d.run); listDrives(); } };
     el.append(sh, del); box.appendChild(el);

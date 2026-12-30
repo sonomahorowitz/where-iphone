@@ -1,5 +1,5 @@
 // Keeps the recorder page on the iPhone so it opens with no signal. Network checks always go to the network.
-const CACHE = "where-iphone-2026-12-24";
+const CACHE = "where-iphone-2026-12-30";
 const FILES = ["./", "index.html", "manifest.json", "icon.svg"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener("activate", e => {
