@@ -76,7 +76,7 @@
   <p><b>What's recorded:</b> GPS every second, a tiny check to Cloudflare every 2 s (about 3 MB an hour), and a 5 MB down / 1 MB up speed test every half mile, stopping at the data cap. Delay = half the round trip, judged like the Android app: under 150 ms good for calls, up to 300 ms OK.</p>
   <p><b>What iPhone can't give:</b> signal bars, dBm, tower IDs, or other carriers. Apple doesn't let any app read them. The Galaxy keeps doing that part.</p>
   <p><b>Getting drives to the computer:</b> tap <b>Share</b> on a drive, choose <b>Drive</b> (Google Drive app) and save into <b>Signal Mapper</b>. Where? Desktop loads it by itself. Or Save to Files and drop it on Desktop.</p>
-  <p><b>Privacy:</b> drives stay on this iPhone until you share one. Nothing personal is sent anywhere.</p>
+  <p><b>Privacy:</b> drives stay on this iPhone until you share one. Nothing personal is sent anywhere. The file you share holds where you drove. When the network's name isn't known, it also holds the first two parts of the internet address, which show the company and not your phone.</p>
   <p id="ver" class="sub"></p>
 </details>
 
@@ -87,7 +87,7 @@ const PING_URL = "https://speed.cloudflare.com/__down?bytes=0";
 const DOWN_URL = "https://speed.cloudflare.com/__down?bytes=";
 const UP_URL = "https://speed.cloudflare.com/__up";
 // Which network answered: Cloudflare echoes the address it saw (cf-meta-ip). Only the network name is
-// kept, never the address. Ranges: Verizon Wireless (AS6167 / AS22394) and Starlink (AS14593).
+// kept, never the address. When the name isn't known, the address's first two parts are kept too: they say which company, not which phone. Ranges: Verizon Wireless (AS6167 / AS22394) and Starlink (AS14593).
 const V6 = { VZW: ["2600:100", "2600:1010:", "2600:1011:", "2600:1012:", "2600:1013:", "2600:1014:", "2600:1015:", "2600:1016:", "2600:1017:", "2001:4888:"], STARLINK: ["2605:59c", "2a0d:334"] };   // announced ranges, looked up Dec 30, 2026
 const V4 = { VZW: ["174.192.0.0/10", "97.128.0.0/9", "75.192.0.0/10", "70.192.0.0/11", "66.174.0.0/16", "97.0.0.0/10", "72.96.0.0/11", "63.40.0.0/13", "166.248.0.0/13", "174.40.0.0/14", "174.38.0.0/15"],
              STARLINK: ["98.97.0.0/16", "129.222.0.0/16", "143.105.0.0/16", "206.214.224.0/19", "145.224.64.0/18"] };
@@ -102,7 +102,7 @@ function classify(ip) {
 }
 const PING_EVERY = 2000, PING_TIMEOUT = 2500;
 const GPS_RETRY = 10000, GPS_OLD = 15000;   // iPhone can stop sending positions without saying so: ask again, and never stamp a check with an old place
-const VERSION = "2026-12-30";
+const VERSION = "2027-01-01";
 $("ver").textContent = "Version " + VERSION;
 
 // ---------------- storage (IndexedDB; drives stay on the iPhone) ----------------
@@ -149,10 +149,15 @@ async function deleteDrive(run) {
 let rec = null;       // the drive being recorded
 let fix = null;       // last GPS fix
 let watchId = null, pingTimer = null, flushTimer = null, wake = null;
-let lastNet = "OTHER", seenNet = false;
+let lastNet = "OTHER", seenNet = false, lastSeen = "no address yet";   // lastSeen: why a check is "other network"
+let away = 0;         // seconds this drive lost in the background
 const recent = [];    // last 2 min of checks for the bar chart
 
-function noteNet(resp) { const n = classify(resp.headers.get("cf-meta-ip")); if (n) { lastNet = n; seenNet = true; } }
+function company(ip) { return ip.includes(":") ? ip.toLowerCase().split(":").slice(0, 2).join(":") : ip.split(".").slice(0, 2).join("."); }   // the company's part of the address only
+function noteNet(resp) {
+  const ip = resp.headers.get("cf-meta-ip"), n = classify(ip);
+  if (n) { lastNet = n; seenNet = true; lastSeen = n === "OTHER" ? company(ip) : ""; } else { lastNet = "OTHER"; seenNet = false; lastSeen = "no address sent back"; }   // never keep an old name the server didn't confirm
+}
 const NET_LABEL = { VZW: "Verizon", STARLINK: "Starlink Wi-Fi", OTHER: "Other network" };
 
 function place() { return fix && Date.now() - fix.t < GPS_OLD ? fix : null; }
@@ -161,7 +166,7 @@ function row(type, extra) {
   const f = place();
   const r = { run: rec.run, time: Date.now(), latitude: f ? f.lat : null, longitude: f ? f.lon : null,
     accuracy_m: f ? Math.round(f.acc) : null, speed_mph: f && f.spd != null ? +(f.spd * 2.237).toFixed(1) : null,
-    network: lastNet, type, ...extra };
+    network: lastNet, type, ...extra, seen: lastSeen, page: VERSION };
   pending.push(r);
   return r;
 }
@@ -228,7 +233,7 @@ function show(rtt, err) {
   $("up").textContent = n ? Math.round(100 * ok / n) + "%" : "–";
   $("upS").textContent = rec ? `${rec.checks} checks · ${rec.drops} no answer` : "";
   $("net").textContent = seenNet ? NET_LABEL[lastNet] : "–";
-  $("netS").textContent = !seenNet ? "Waiting for the first answer…" : lastNet === "VZW" ? "Measuring Verizon ✓" : lastNet === "STARLINK" ? "On the truck's Wi-Fi: turn Wi-Fi off to measure Verizon" : "Not Verizon (home Wi-Fi?): turn Wi-Fi off. These checks aren't counted.";
+  $("netS").textContent = !seenNet ? (recent.some(x => x.rtt != null) ? "Can't tell which network this is. The checks are saved; tell the computer if Wi-Fi was off." : "Waiting for the first answer…") : lastNet === "VZW" ? "Measuring Verizon ✓" : lastNet === "STARLINK" ? "On the truck's Wi-Fi: turn Wi-Fi off to measure Verizon" : "Not Verizon (home Wi-Fi?): turn Wi-Fi off. These checks aren't counted.";
   $("netCard").className = "card wide" + (lastNet === "VZW" || !seenNet ? "" : " warn");
   if (rec) $("sub").innerHTML = !seenNet || lastNet === "VZW" ? `Recording iPhone drive ${rec.n}` : `<b style="color:#ff8a80;font-size:20px">Not measuring Verizon. Turn Wi-Fi off in Settings.</b>`;
   draw();
@@ -289,11 +294,17 @@ async function timed(url, opts, ms) {
 async function keepAwake() {
   try { if ("wakeLock" in navigator && document.visibilityState === "visible") { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => { wake = null; }); } }
   catch (e) { /* not allowed now; asked again when the page is back in front */ }
-  $("keepCard").className = "card wide" + (wake || !rec ? "" : " warn");
+  keepNote();
+}
+const KEEP = $("keep").textContent;
+function keepNote() {
+  $("keepCard").className = "card wide" + ((wake || !rec) && !away ? "" : " warn");
+  $("keep").textContent = away ? `${away < 120 ? Math.round(away) + " seconds" : Math.round(away / 60) + " minutes"} of this drive weren't recorded, because this page wasn't in front. Keep Where? on the screen until you tap Stop.` : KEEP;
 }
 document.addEventListener("visibilitychange", () => {
   if (!rec) return;
   if (document.visibilityState === "visible") {
+    if (rec.hiddenAt) away += (Date.now() - rec.hiddenAt) / 1000;
     keepAwake();
     if (rec.hiddenAt) { row("gap", { error: `page was in the background ${Math.round((Date.now() - rec.hiddenAt) / 1000)} s (not recorded)` }); rec.hiddenAt = 0; }
   } else rec.hiddenAt = Date.now();
@@ -305,7 +316,7 @@ async function start() {
   const n = (+localStorage.getItem("where-iphone-n") || 0) + 1; localStorage.setItem("where-iphone-n", n);
   rec = { run: 90000 + n, n, start: Date.now(), end: Date.now(), meters: 0, sinceTest: 0, checks: 0, drops: 0, tests: 0, spot: 0, mb: 0, hiddenAt: 0 };
   await saveDrive(rec);
-  recent.length = 0; fix = null;   // never stamp a new drive with the last one's place
+  recent.length = 0; fix = null; lastNet = "OTHER"; seenNet = false; lastSeen = "no address yet"; away = 0;   // never stamp a new drive with the last one's place or network
   $("go").textContent = "Stop drive"; $("go").className = "big stop";
   $("sub").textContent = `Recording iPhone drive ${n}`;
   startGps(); keepAwake();
@@ -327,7 +338,7 @@ $("go").onclick = () => rec ? stop() : start();
 window.addEventListener("pagehide", () => { if (rec) { flush(); saveDrive(rec); } });
 
 // ---------------- drives: list, share, delete ----------------
-const COLS = ["run", "time", "latitude", "longitude", "accuracy_m", "speed_mph", "network", "type", "latency_ms", "download_mbps", "upload_mbps", "error", "spot"];
+const COLS = ["run", "time", "latitude", "longitude", "accuracy_m", "speed_mph", "network", "type", "latency_ms", "download_mbps", "upload_mbps", "error", "spot", "seen", "page"];
 function csvCell(v) { if (v == null) return ""; const s = String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
 async function fileOf(d) {
   await flush();
